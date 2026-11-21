@@ -164,10 +164,82 @@ static void play_variable_rate_frame(imuse_t* im, ImWaveTrack* track, ImDigitalO
 		ImTracks_Clear(im, track);
 }
 
+/* VolkyTFColl v20: stream-aware twin of play_variable_rate_frame.
+ * The in-memory version indexes soundBase[curOffset] directly, which
+ * cannot work for ring-buffered streams. Here the current source byte
+ * is PEEKED (no consume), emitted, and only the phase advance is
+ * CONSUMED via GetStreamBuffer — so advance==0 correctly repeats the
+ * byte (upsampling) instead of losing it. Chunk boundaries are honored
+ * via audioRemaining/curOffset exactly like the normal stream path;
+ * a standard-rate block ends the variable-rate frame early (the next
+ * PlaySoundFrame resumes on the normal path). Starvation returns -3
+ * so the track retries next tick instead of desyncing. */
+static void play_variable_rate_frame_stream(imuse_t* im, ImWaveTrack* track, ImDigitalOutBuf* outDesc) {
+	ImWaveDispatch* d = track->data;
+	unsigned char* out = im->dispatch.resampleBuffer;
+	int outputCount = outDesc->mixSampleCount;
+	if (outputCount > (int)sizeof(im->dispatch.resampleBuffer))
+		outputCount = (int)sizeof(im->dispatch.resampleBuffer);
+
+	int generated = 0;
+	int terminal = 0;
+	while (generated < outputCount) {
+		if (!d->audioRemaining) {
+			terminal = ImDispatch_SeekToNextChunk(im, d);
+			if (terminal)
+				break;
+			if (!d->resampleStep)
+				break; /* next block is standard rate; normal path resumes next frame */
+		}
+
+		unsigned char* src = ImStreamer_PeekAt(im, d->streamPtr, 0, 1);
+		if (!src) {
+			terminal = -3; /* streamer starved — try again next tick */
+			break;
+		}
+		out[generated++] = src[0];
+
+		uint64_t phase = (uint64_t)d->resamplePhase + d->resampleStep;
+		uint32_t advance = (uint32_t)(phase >> 16);
+		d->resamplePhase = (uint32_t)phase & 0xffffu;
+		while (advance) {
+			if (!d->audioRemaining) {
+				terminal = ImDispatch_SeekToNextChunk(im, d);
+				if (terminal)
+					break;
+				if (!d->resampleStep)
+					break;
+			}
+			uint32_t count = advance < (uint32_t)d->audioRemaining ? advance : (uint32_t)d->audioRemaining;
+			if (!ImStreamer_GetStreamBuffer(im, d->streamPtr, count)) {
+				terminal = -3;
+				break;
+			}
+			d->curOffset += (int32_t)count;
+			d->audioRemaining -= (int32_t)count;
+			advance -= count;
+		}
+		if (terminal)
+			break;
+	}
+
+	if (generated) {
+		im->dispatch.mixFrameState.buffer = out;
+		im->dispatch.mixFrameState.count = generated;
+		im->dispatch.mixFrameState.sourceIsHighRate = 1;
+		ImMixer_audioProcessFrame(im, &im->dispatch.mixFrameState, 0, track->effVol, track->pan);
+	}
+	if (terminal == -1)
+		ImTracks_Clear(im, track);
+}
+
 void ImDispatch_PlaySoundFrame(imuse_t* im, struct ImWaveTrack* track, struct ImDigitalOutBuf* outDesc) {
 	ImWaveDispatch* d = track->data;
-	if (d->resampleStep && !d->streamPtr && !d->fadeBuf) {
-		play_variable_rate_frame(im, track, outDesc);
+	if (d->resampleStep && !d->fadeBuf) {
+		if (d->streamPtr)
+			play_variable_rate_frame_stream(im, track, outDesc);
+		else
+			play_variable_rate_frame(im, track, outDesc);
 		return;
 	}
 
@@ -396,6 +468,34 @@ int ImDispatch_SeekToNextChunk(imuse_t* im, ImWaveDispatch* d) {
 	uint32_t divisor = im->dispatch.waveChunkData[4];
 	d->sourceRateHz = 1000000u / (256u - divisor);
 	d->sourceIsHighRate = divisor > 0xC4;
+	/* VolkyTFColl v19: the old code snapped every rate to 11025 or
+	 * 22050 Hz on the single divisor > 0xC4 threshold, so a VOC
+	 * authored e.g. at ~16.7 kHz played ~51% slow (or ~30% fast just
+	 * above the threshold). Resample off-standard rates at their true
+	 * rate with the existing variable-rate path instead; standard
+	 * 11 kHz / 22 kHz blocks keep the fast 1x/2x kernels. */
+	/* VolkyTFColl v20: the v19 condition gated on !streamPtr, so streamed
+	 * audio (the opening video .WRK) never got a resampleStep — its
+	 * off-standard VOC blocks kept the old 11k/22k snap and played at the
+	 * wrong speed/pitch. The VOC divisor is authoritative per block for
+	 * streams too (frequencyHz is 0 for VOC-rate sounds; for streams the
+	 * divisor wins even if a default frequencyHz was set). */
+	if (d->sound && d->sourceRateHz > 0 && (d->sound->frequencyHz == 0 || d->streamPtr)) {
+		uint32_t rate = d->sourceRateHz;
+		uint32_t mixRate = (uint32_t)im->wave_renderer.waveSampleRate;
+		int isStd22k = rate >= 21400 && rate <= 22700;
+		int isStd11k = rate >= 10700 && rate <= 11350;
+		if (!isStd22k && !isStd11k && mixRate > 0 && rate >= 4000 && rate <= 48000) {
+			d->resampleStep = (uint32_t)(((uint64_t)rate << 16) / mixRate);
+			d->resamplePhase = 0;
+			ImDebug_LogMsg(im, "VOC off-standard rate: sound %lu rate %lu Hz (div 0x%02x) -> resample step %lu",
+						   (unsigned long)d->sound->soundId, (unsigned long)rate,
+						   (unsigned int)divisor, (unsigned long)d->resampleStep);
+		} else {
+			d->resampleStep = 0;
+			d->resamplePhase = 0;
+		}
+	}
 	d->audioRemaining = audioSize - 2;
 	d->curOffset += 6;
 

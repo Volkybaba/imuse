@@ -111,7 +111,12 @@ int ImWaveRenderer_Init(imuse_t* im) {
 	r->firCenterCoefficient = 0.0f;
 	r->firHistoryPos = 0;
 	memset(r->firHistory, 0, sizeof r->firHistory);
-	atomic_store_explicit(&r->filledHalves, 0, memory_order_relaxed);
+	/* VolkyTFColl: prime the ring with the silence halves above so the
+	 * consumer has valid data from the very first callback instead of
+	 * hitting the empty-ring path while the producer spins up. The
+	 * producer back-pressures until the consumer drains a half, then
+	 * overwrites it with real audio — no startup gap, no underrun. */
+	atomic_store_explicit(&r->filledHalves, IM_WAVERENDERER_NUM_HALVES, memory_order_relaxed);
 
 	/* Engine status block latches sampleRateMode from waveSpeed; same
 	 * convention as the DOS wave driver INIT path. The renderer is

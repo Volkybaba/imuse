@@ -16,7 +16,7 @@
  * is preserved. 1024 u8 bytes per half = 512 stereo frames = ~23.2 ms
  * at 22050 Hz stereo (waveSpeed=1) or ~46.4 ms at 11025 Hz. */
 #define IM_WAVERENDERER_HALF_BYTES 1024
-#define IM_WAVERENDERER_NUM_HALVES 3
+#define IM_WAVERENDERER_NUM_HALVES 6
 #define IM_WAVERENDERER_FIR_TAPS 127
 #define IM_WAVERENDERER_FIR_PAIRS ((IM_WAVERENDERER_FIR_TAPS - 1) / 2)
 

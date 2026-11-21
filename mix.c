@@ -47,11 +47,14 @@ void imuse_mix_s16(imuse_t* im, int16_t* buf, int frames) {
 		/* Saturating cast. Wave contribution is bounded ±1 by the
 		 * companding LUT; the synthesized contribution can still make the sum
 		 * exceed ±1 in dense passages — clamp before the integer cast or sign-flip
-		 * wraparound produces a click. */
+		 * wraparound produces a click. Attenuate the sum by 0.5 first so the
+		 * MIDI (±1) + wave (±1) total stays within ±1 in dense passages
+		 * instead of hard-clipping (flat-top distortion); the output is
+		 * 6 dB quieter but clean. */
 		int16_t* dst = &buf[2 * written];
 		int n = chunk * 2;
 		for (int i = 0; i < n; ++i) {
-			float x = scratch[i];
+			float x = scratch[i] * 0.5f;
 			if (x > 1.0f)
 				x = 1.0f;
 			if (x < -1.0f)

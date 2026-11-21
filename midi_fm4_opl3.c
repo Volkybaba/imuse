@@ -16,7 +16,7 @@
 enum {
 	FM4_EVENT_QUEUE_CAPACITY = 4096,
 	FM4_EVENT_QUEUE_MASK = FM4_EVENT_QUEUE_CAPACITY - 1,
-	FM4_RENDER_CHUNK_FRAMES = 512,
+	FM4_RENDER_CHUNK_FRAMES = 128,
 	/* A two-bank NoteOn writes at most 40 registers; other events write less. */
 	FM4_EVENT_MAX_WRITES = 64,
 };
